@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ミールプレップ 週間プランナー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+<div class="max-w-6xl mx-auto p-4">
+  <header class="mb-4">
+    <h1 class="text-2xl font-bold">ミールプレップ 週間プランナー</h1>
+    <p class="text-sm text-slate-600">7日×3食 = 21食を主菜・副菜・主食で計画。食材を自動集約して買い出しリスト化。</p>
+  </header>
+
+  <section class="bg-white rounded shadow p-3 mb-4">
+    <div class="flex flex-wrap items-center gap-2 mb-2">
+      <label class="text-sm font-semibold" for="weekName">週名</label>
+      <input id="weekName" type="text" placeholder="2026-W24" class="border rounded px-2 py-1 text-sm" aria-label="週名">
+      <button id="saveWeek" class="bg-blue-600 text-white text-sm px-3 py-1 rounded hover:bg-blue-700">保存</button>
+      <button id="newWeek" class="bg-slate-200 text-sm px-3 py-1 rounded hover:bg-slate-300">新規</button>
+      <button id="deleteWeek" class="bg-red-100 text-red-700 text-sm px-3 py-1 rounded hover:bg-red-200">削除</button>
+    </div>
+    <div id="weekTabs" class="flex flex-wrap gap-1" role="tablist" aria-label="保存週タブ"></div>
+  </section>
+
+  <section class="bg-white rounded shadow p-3 mb-4 overflow-x-auto">
+    <h2 class="text-lg font-semibold mb-2">献立入力</h2>
+    <table class="w-full text-xs min-w-[800px]">
+      <thead class="bg-slate-100">
+        <tr>
+          <th class="p-1 text-left">曜日</th>
+          <th class="p-1">食</th>
+          <th class="p-1">主菜</th>
+          <th class="p-1">副菜</th>
+          <th class="p-1">主食</th>
+          <th class="p-1">食材（カンマ区切り）</th>
+          <th class="p-1">kcal</th>
+        </tr>
+      </thead>
+      <tbody id="planBody"></tbody>
+    </table>
+  </section>
+
+  <section class="bg-white rounded shadow p-3 mb-4">
+    <h2 class="text-lg font-semibold mb-2">カロリーサマリ</h2>
+    <div id="calSummary" class="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm"></div>
+  </section>
+
+  <section class="bg-white rounded shadow p-3 mb-4">
+    <h2 class="text-lg font-semibold mb-2">買い出しリスト（カテゴリ別）</h2>
+    <div class="flex flex-wrap gap-2 mb-2">
+      <button id="copyMd" class="bg-emerald-600 text-white text-sm px-3 py-1 rounded hover:bg-emerald-700">Markdownコピー</button>
+      <button id="exportCsv" class="bg-indigo-600 text-white text-sm px-3 py-1 rounded hover:bg-indigo-700">CSVエクスポート</button>
+      <span id="copyStatus" class="text-xs text-slate-500" role="status"></span>
+    </div>
+    <div id="shoppingList" class="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm"></div>
+  </section>
+
+  <footer class="text-xs text-slate-500 text-center py-4">ローカル保存のみ・外部送信なし</footer>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  const SLUG = "mealprep_";
+  const KEY_WEEKS = SLUG + "weeks";
+  const KEY_CURRENT = SLUG + "current";
+  const MAX_WEEKS = 12;
+  const DAYS = ["月","火","水","木","金","土","日"];
+  const MEALS = ["朝","昼","夕"];
+  const CAT_KEYWORDS = {
+    "肉": ["豚","鶏","牛","ハム","ベーコン","ソーセージ","ひき肉","ミンチ","レバー","ささみ","もも","胸"],
+    "魚": ["鮭","鯖","あじ","いわし","まぐろ","エビ","えび","海老","いか","タコ","たこ","かに","貝","ホタテ","しらす","かつお","ぶり","たい","さんま","タラ"],
+    "野菜": ["キャベツ","レタス","トマト","きゅうり","なす","ピーマン","ほうれん草","小松菜","にんじん","人参","玉ねぎ","じゃがいも","ねぎ","にんにく","しょうが","大根","白菜","ブロッコリー","アスパラ","かぼちゃ","ごぼう","れんこん","もやし","しいたけ","しめじ","えのき","エリンギ","セロリ","パプリカ","オクラ","ズッキーニ"],
+    "穀物": ["米","ご飯","ごはん","パスタ","うどん","そば","パン","シリアル","オートミール","麺","スパゲ","ラーメン","素麺","そうめん","小麦粉","パン粉"],
+    "調味料": ["塩","醤油","しょうゆ","味噌","みそ","砂糖","酢","油","オリーブオイル","みりん","酒","料理酒","ケチャップ","マヨネーズ","ソース","ドレッシング","だし","コンソメ","出汁","胡椒","こしょう","唐辛子","ごま油","バター"]
+  };
+
+  const $ = (s)=>document.querySelector(s);
+  const planBody = $("#planBody");
+  const weekTabs = $("#weekTabs");
+
+  function emptyPlan(){
+    const rows = [];
+    DAYS.forEach(d=>MEALS.forEach(m=>rows.push({day:d,meal:m,main:"",side:"",staple:"",ing:"",kcal:""})));
+    return rows;
+  }
+
+  function loadAll(){
+    try { return JSON.parse(localStorage.getItem(KEY_WEEKS)||"{}"); } catch(e){ return {}; }
+  }
+  function saveAll(obj){
+    const keys = Object.keys(obj);
+    if (keys.length > MAX_WEEKS){
+      const removeCount = keys.length - MAX_WEEKS;
+      keys.slice(0, removeCount).forEach(k=>delete obj[k]);
+    }
+    localStorage.setItem(KEY_WEEKS, JSON.stringify(obj));
+  }
+  function currentName(){ return localStorage.getItem(KEY_CURRENT) || ""; }
+  function setCurrent(n){ localStorage.setItem(KEY_CURRENT, n); }
+
+  let state = emptyPlan();
+
+  function renderPlan(){
+    planBody.innerHTML = "";
+    state.forEach((r, idx)=>{
+      const tr = document.createElement("tr");
+      tr.className = idx%3===0 ? "border-t-2 border-slate-300" : "border-t border-slate-100";
+      tr.innerHTML = `
+        <td class="p-1 text-center font-semibold">${r.day}</td>
+        <td class="p-1 text-center">${r.meal}</td>
+        <td class="p-1"><input data-i="${idx}" data-k="main" type="text" value="${escapeHtml(r.main)}" class="border rounded px-1 py-0.5 w-full" aria-label="主菜"></td>
+        <td class="p-1"><input data-i="${idx}" data-k="side" type="text" value="${escapeHtml(r.side)}" class="border rounded px-1 py-0.5 w-full" aria-label="副菜"></td>
+        <td class="p-1"><input data-i="${idx}" data-k="staple" type="text" value="${escapeHtml(r.staple)}" class="border rounded px-1 py-0.5 w-full" aria-label="主食"></td>
+        <td class="p-1"><input data-i="${idx}" data-k="ing" type="text" value="${escapeHtml(r.ing)}" class="border rounded px-1 py-0.5 w-full" placeholder="例: 鶏もも,玉ねぎ,塩" aria-label="食材"></td>
+        <td class="p-1"><input data-i="${idx}" data-k="kcal" type="number" min="0" value="${escapeHtml(r.kcal)}" class="border rounded px-1 py-0.5 w-20" aria-label="カロリー"></td>
+      `;
+      planBody.appendChild(tr);
+    });
+    planBody.querySelectorAll("input").forEach(inp=>{
+      inp.addEventListener("input", (e)=>{
+        const i = +e.target.dataset.i;
+        const k = e.target.dataset.k;
+        state[i][k] = e.target.value;
+        renderSummary();
+        renderShopping();
+      });
+    });
+  }
+
+  function escapeHtml(s){
+    return String(s==null?"":s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  }
+
+  function renderSummary(){
+    const sum = $("#calSummary");
+    const total = state.reduce((a,r)=>a+(+r.kcal||0),0);
+    const days = 7;
+    const avgPerDay = Math.round(total/days);
+    const filled = state.filter(r=>+r.kcal>0).length;
+    sum.innerHTML = `
+      <div class="bg-slate-50 rounded p-2"><div class="text-xs text-slate-500">週合計</div><div class="text-lg font-bold">${total} kcal</div></div>
+      <div class="bg-slate-50 rounded p-2"><div class="text-xs text-slate-500">日平均</div><div class="text-lg font-bold">${avgPerDay} kcal</div></div>
+      <div class="bg-slate-50 rounded p-2"><div class="text-xs text-slate-500">入力済</div><div class="text-lg font-bold">${filled}/21</div></div>
+      <div class="bg-slate-50 rounded p-2"><div class="text-xs text-slate-500">食/日平均</div><div class="text-lg font-bold">${(filled/days).toFixed(1)}</div></div>
+    `;
+  }
+
+  function categorize(name){
+    const n = name.trim();
+    for (const cat in CAT_KEYWORDS){
+      if (CAT_KEYWORDS[cat].some(k=>n.includes(k))) return cat;
+    }
+    return "その他";
+  }
+
+  function aggregateIngredients(){
+    const map = {}; // cat -> { name -> count }
+    state.forEach(r=>{
+      if (!r.ing) return;
+      r.ing.split(/[,、，]/).map(s=>s.trim()).filter(Boolean).forEach(name=>{
+        const cat = categorize(name);
+        if (!map[cat]) map[cat] = {};
+        map[cat][name] = (map[cat][name]||0) + 1;
+      });
+    });
+    return map;
+  }
+
+  function renderShopping(){
+    const map = aggregateIngredients();
+    const container = $("#shoppingList");
+    const cats = ["肉","魚","野菜","穀物","調味料","その他"];
+    container.innerHTML = "";
+    cats.forEach(cat=>{
+      const items = map[cat] || {};
+      const names = Object.keys(items).sort();
+      const card = document.createElement("div");
+      card.className = "border border-slate-200 rounded p-2";
+      const list = names.length
+        ? names.map(n=>`<li>${escapeHtml(n)} <span class="text-slate-400 text-xs">×${items[n]}</span></li>`).join("")
+        : `<li class="text-slate-400">なし</li>`;
+      card.innerHTML = `<h3 class="font-semibold text-sm mb-1">${cat}（${names.length}）</h3><ul class="list-disc list-inside space-y-0.5">${list}</ul>`;
+      container.appendChild(card);
+    });
+  }
+
+  function toMarkdown(){
+    const map = aggregateIngredients();
+    const name = $("#weekName").value || "(週名未設定)";
+    let md = `# 買い出しリスト ${name}\n\n`;
+    ["肉","魚","野菜","穀物","調味料","その他"].forEach(cat=>{
+      md += `## ${cat}\n`;
+      const items = map[cat] || {};
+      const names = Object.keys(items).sort();
+      if (!names.length) md += "- (なし)\n";
+      else names.forEach(n=>{ md += `- ${n} ×${items[n]}\n`; });
+      md += "\n";
+    });
+    return md;
+  }
+
+  function toCsv(){
+    const map = aggregateIngredients();
+    let csv = "category,name,count\n";
+    ["肉","魚","野菜","穀物","調味料","その他"].forEach(cat=>{
+      const items = map[cat] || {};
+      Object.keys(items).sort().forEach(n=>{
+        csv += `"${cat}","${n.replace(/"/g,'""')}",${items[n]}\n`;
+      });
+    });
+    return csv;
+  }
+
+  function renderTabs(){
+    const all = loadAll();
+    const cur = currentName();
+    weekTabs.innerHTML = "";
+    Object.keys(all).sort().forEach(name=>{
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = name;
+      b.className = "text-xs px-2 py-1 rounded " + (name===cur ? "bg-blue-600 text-white" : "bg-slate-100 hover:bg-slate-200");
+      b.setAttribute("role","tab");
+      b.addEventListener("click", ()=>{
+        setCurrent(name);
+        $("#weekName").value = name;
+        state = all[name] || emptyPlan();
+        renderAll();
+      });
+      weekTabs.appendChild(b);
+    });
+  }
+
+  function renderAll(){
+    renderPlan();
+    renderSummary();
+    renderShopping();
+    renderTabs();
+  }
+
+  $("#saveWeek").addEventListener("click", ()=>{
+    const name = $("#weekName").value.trim();
+    if (!name){ alert("週名を入力してください"); return; }
+    const all = loadAll();
+    all[name] = state;
+    saveAll(all);
+    setCurrent(name);
+    renderTabs();
+    flash("保存しました");
+  });
+
+  $("#newWeek").addEventListener("click", ()=>{
+    if (!confirm("新規週を開始します。現在の入力を破棄しますか？")) return;
+    state = emptyPlan();
+    $("#weekName").value = "";
+    setCurrent("");
+    renderAll();
+  });
+
+  $("#deleteWeek").addEventListener("click", ()=>{
+    const name = $("#weekName").value.trim();
+    if (!name) return;
+    if (!confirm(`週「${name}」を削除しますか？`)) return;
+    const all = loadAll();
+    delete all[name];
+    saveAll(all);
+    state = emptyPlan();
+    $("#weekName").value = "";
+    setCurrent("");
+    renderAll();
+  });
+
+  $("#copyMd").addEventListener("click", async ()=>{
+    const md = toMarkdown();
+    try { await navigator.clipboard.writeText(md); flash("Markdownをコピーしました"); }
+    catch(e){
+      const ta = document.createElement("textarea");
+      ta.value = md; document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); flash("Markdownをコピーしました"); } catch(_){ flash("コピー失敗"); }
+      document.body.removeChild(ta);
+    }
+  });
+
+  $("#exportCsv").addEventListener("click", ()=>{
+    const csv = toCsv();
+    const blob = new Blob([csv], {type:"text/csv;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const name = ($("#weekName").value || "week").replace(/[^\w-]/g,"_");
+    a.href = url; a.download = `mealprep_${name}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  function flash(msg){
+    const el = $("#copyStatus");
+    el.textContent = msg;
+    setTimeout(()=>{ el.textContent = ""; }, 2000);
+  }
+
+  // init
+  const all = loadAll();
+  const cur = currentName();
+  if (cur && all[cur]){
+    state = all[cur];
+    $("#weekName").value = cur;
+  }
+  renderAll();
+})();
+</script>
+</body>
+</html>
